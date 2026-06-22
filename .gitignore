@@ -12,8 +12,6 @@ a.out
 a.exe
 application
 app
-#unfinished documentation
-docs/*
 # User-specific files
 *.rsuser
 *.suo
