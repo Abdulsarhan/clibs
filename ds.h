@@ -383,11 +383,11 @@
 /* : Type -> Alignment */
 
 #if COMPILER_MSVC
-# define align_of(T) __alignof(T)
+# define alignof(T) __alignof(T)
 #elif COMPILER_CLANG
-# define align_of(T) __alignof(T)
+# define alignof(T) __alignof(T)
 #elif COMPILER_GCC
-# define align_of(T) __alignof__(T)
+# define alignof(T) __alignof__(T)
 #else
 # error alignof not defined for this compiler.
 #endif
@@ -470,7 +470,7 @@
 
 /* : misc helper macros */
 
-#define BIT(x) (1 << x)
+#define bit(x) (1 << x)
 #define stringify_(s) #s
 #define stringify(s) stringify_(s)
 
@@ -484,13 +484,14 @@
 #define swap(T,a,b) do{T t__ = a; a = b; b = t__;}while(0)
 
 /* Arena things */
-#define ARENA_PUSH_ARRAY_ALIGN(arena, T, n, align) (T *)arena_push(arena, sizeof(T) * n, align, 1)
-#define ARENA_PUSH_ARRAY_ALIGN_NO_ZERO(arena, T, n, align) (T *)arena_push(arena, sizeof(T) * n, align, 0)
-#define ARENA_PUSH_ARRAY(arena, T, n) ARENA_PUSH_ARRAY_ALIGN(arena, T, n, align_of(T))
-#define ARENA_PUSH_ARRAY_NO_ZERO(arena, T, n) ARENA_PUSH_ARRAY_ALIGN_NO_ZERO(arena, T, n, align_of(T))
+#define arena_push_array_align(arena, T, n, align) (T *)arena_push(arena, sizeof(T) * n, align, 1)
+#define arena_push_array_align_no_zero(arena, T, n, align) (T *)arena_push(arena, sizeof(T) * n, align, 0)
+#define arena_push_array(arena, T, n) arena_push_array_align(arena, T, n, alignof(T))
+#define arena_push_array_no_zero(arena, T, n) arena_push_array_align_no_zero(arena, T, n, alignof(T))
 
 /* strings */
-#define STR8_LIT(x) (string8){.data = (u8*)x, .length = sizeof(x) - 1}
+#define s(x) (string8){.data = (u8*)x, .length = sizeof(x) - 1}
+#define sf(arena, format, ...) str_format(arena, format, __VA_ARGS__)
 
 /* booleans */
 #define true 1
@@ -621,9 +622,11 @@ DSAPI string8 str_trim_from_left(string8 str);
 DSAPI string8 str_trim_from_both_sides(string8 str);
 DSAPI string8 str_postfix(string8 str, u64 length);
 DSAPI string8 str_prefix(string8 str, u64 length);
+DSAPI b32 str_starts_with(string8 str, string8 prefix);
+DSAPI b32 str_ends_with(string8 str, string8 postfix);
 
 /* string compares */
-DSAPI b32 str_are_strings_equal(string8 a, string8 b);
+DSAPI b32 str_match(string8 a, string8 b);
 
 /* convert numbers to string */
 DSAPI string8 str_from_char(mem_arena *arena, u8 ch);
@@ -640,6 +643,14 @@ DSAPI f64 str_to_f64(string8 str);
 /* convert a string to a c string */
 DSAPI const char *str_to_cstr(mem_arena *arena, string8 str);
 
+/* convert between different string types */
+DSAPI string8 str8_from_str16();
+DSAPI string16 str16_from_str8();
+
+DSAPI string8 str8_from_str32();
+DSAPI string16 str32_from_str8();
+
+/* string builder */
 DSAPI string_builder sb_create(mem_arena *arena);
 DSAPI string8 sb_append(string_builder *sb, string8 str);
 DSAPI string8 sb_appendf(string_builder *sb, const char *fmt, ...);
@@ -665,6 +676,9 @@ DSAPI void sb_chop_from_right(string_builder *sb, u64 n);
 
 // hm_delete(hm, key)  –– marks slot as deleted (tombstone)
 #define hm_delete(hm, key) (hm_delete_impl((hm), (void*)&(key)))
+
+// hm_clear(hm)  –– clears the hashtable so that you can reuse it.
+#define hm_clear(hm) hm_clear_impl((hm))
 
 // hm_grow(hm)  –– unconditionally resize to the next power of two
 #define hm_grow(hm) ((hm) = hm_grow_internal(hm))
@@ -777,7 +791,9 @@ static T *da_arrgrowf_wrapper(T *a, size_t elemsize, size_t addlen, size_t min_c
 #define ds_free(c, p) free(p)
 #endif
 
-#define ALIGN_UP_POW2(x, a) (((x) + ((a) - 1)) & ~((a) - 1))
+#define align_up_pow2(x, a) (((x) + ((a) - 1)) & ~((a) - 1))
+
+#define align_up_next_pow2(x, a) (((x) + (a) - 1) & ~((a) - 1))
 
 #define ARENA_BASE_POS sizeof(mem_arena)
 
@@ -839,13 +855,13 @@ DSAPI mem_arena *arena_init(size_t size) {
     SYSTEM_INFO sys_info;
     GetSystemInfo(&sys_info);
     size_t page_size = sys_info.dwPageSize;
-    size = ALIGN_UP_POW2(size, page_size);
+    size = align_up_pow2(size, page_size);
 
     mem_arena *arena = (mem_arena *)VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
     assert(arena && "Error: VirtualAlloc reserve failed!");
 
     size_t initial_commit = Max(page_size, ARENA_BASE_POS);
-    initial_commit = ALIGN_UP_POW2(initial_commit, page_size);
+    initial_commit = align_up_pow2(initial_commit, page_size);
 
     void *commit = VirtualAlloc(arena, initial_commit, MEM_COMMIT, PAGE_READWRITE);
     if (!commit) {
@@ -864,7 +880,7 @@ DSAPI mem_arena *arena_init(size_t size) {
 
 DSAPI void *arena_push(mem_arena *arena, size_t size, size_t alignment, b32 zero_out_the_memory) {
     size_t base = (size_t)arena + arena->pos;
-    uintptr_t aligned = ALIGN_UP_POW2(base, alignment);
+    uintptr_t aligned = align_up_pow2(base, alignment);
     size_t padding = aligned - base;
     size_t total_size = padding + size;
     size_t required = arena->pos + total_size;
@@ -872,7 +888,7 @@ DSAPI void *arena_push(mem_arena *arena, size_t size, size_t alignment, b32 zero
     assert(required < arena->reserved_size && "Error: Allocation exceeds arena reserved size!");
 
     if (required > arena->committed_size) {
-        size_t new_commit_end = ALIGN_UP_POW2(required, arena->page_size);
+        size_t new_commit_end = align_up_pow2(required, arena->page_size);
         size_t commit_amount = new_commit_end - arena->committed_size;
 
         void *result = VirtualAlloc((char *)arena + arena->committed_size, commit_amount, MEM_COMMIT, PAGE_READWRITE);
@@ -937,7 +953,7 @@ DSAPI int arena_reset_region(const mem_arena *arena, void *region_start, size_t 
     return -1;
 }
 
-global u8 g_scratch_mem[16384];
+global u8 g_scratch_mem[mebibytes(10)];
 DSAPI mem_arena *arena_get_scratch() {
     mem_arena *arena = (mem_arena*)g_scratch_mem;
     arena->pos = ARENA_BASE_POS;
@@ -953,7 +969,7 @@ DSAPI mem_arena *arena_get_scratch() {
 
 DSAPI mem_arena *arena_init(size_t size) {
     size_t page_size = (size_t)sysconf(_SC_PAGESIZE);
-    size = ALIGN_UP_POW2(size, page_size);
+    size = align_up_pow2(size, page_size);
 
     mem_arena *arena = (mem_arena *)mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (arena == MAP_FAILED) {
@@ -971,7 +987,7 @@ DSAPI mem_arena *arena_init(size_t size) {
 
 DSAPI void *arena_push(mem_arena *arena, size_t size, size_t alignment, ds_bool zero_out_the_memory) {
     size_t base = (size_t)arena + arena->pos;
-    uintptr_t aligned = ALIGN_UP_POW2(base, alignment);
+    uintptr_t aligned = align_up_pow2(base, alignment);
     size_t padding = aligned - base;
     size_t total_size = padding + size;
     size_t required = arena->pos + total_size;
@@ -1049,7 +1065,7 @@ DSAPI mem_arena *arena_get_scratch() {
    =======   STRINGS AND STRING BUILDER IMPLEMENTATION   =====
    =========================================================== */
 
-DSAPI u8 eat_char(u8 **at) {
+DSAPI u8 str_eat_char(u8 **at) {
     if (**at != '\0') {
         u8 c = **at;
         (*at)++;
@@ -1165,7 +1181,15 @@ DSAPI string8 str_prefix(string8 str, u64 length) {
   return str;
 }
 
-DSAPI b32 str_are_strings_equal(string8 a, string8 b) {
+DSAPI b32 str_starts_with(string8 str, string8 prefix) {
+    return str_match(str_prefix(str, prefix.length), prefix);
+}
+
+DSAPI b32 str_ends_with(string8 str, string8 postfix) {
+    return str_match(str_postfix(str, postfix.length), postfix);
+}
+
+DSAPI b32 str_match(string8 a, string8 b) {
     if (a.length != b.length) {
         return false;
     }
@@ -1240,7 +1264,7 @@ DSAPI i32 str_to_i32(string8 str) {
     }
 
     for (; i < str.length; i++) {
-        number *= 10 + (str.data[i] - '0');
+        number = number * 10 + (str.data[i] - '0');
     }
 
     return sign * number;
@@ -1258,7 +1282,7 @@ DSAPI i64 str_to_i64(string8 str) {
     }
 
     for (; i < str.length; i++) {
-        number *= 10 + (str.data[i] - '0');
+        number = number * 10 + (str.data[i] - '0');
     }
 
     return sign * number;
@@ -1309,6 +1333,60 @@ DSAPI const char *str_to_cstr(mem_arena *arena, string8 str) {
     return c_string;
 }
 
+DSAPI string8 str8_from_str16(mem_arena *arena, string16 str) {
+
+}
+
+b32 is_ascii_byte(u8 ch) {
+    return (b32)(ch >> 7);
+}
+
+b32 is_leading_byte(u8 ch) {
+    return (b32)((ch >> 6) == 0b11);
+}
+
+b32 is_continuation_byte(u8 ch) {
+    return (b32)((ch >> 6) == 0b10);
+}
+
+DSAPI string16 str16_from_str8(mem_arena *arena, string8 str) {
+    string16 out;
+    out.data = arena_push_array(arena, u8 1024);
+    out.length = 0;
+
+    u8 *at = (u8*)out.data;
+
+    if(is_continuation_byte(str.data[i])) {
+        // first byte is a continuation byte. Input is malformed.
+        return out;
+    }
+
+    for(int i = 0; i < str.len; i++) {
+        u8 byte = str.data[i];
+        if(is_ascii_byte(byte)) {
+            *at = str.data[i];
+            at++;
+        } else {
+            if(is_leading_byte(byte)) {
+
+                decode_codepoint
+            } else if(is_continuation_byte(byte)) {
+
+            } else {
+                printf("unhandled byte kind in utf8 to utf16 conversion routine.");
+            }
+        }
+    }
+}
+
+DSAPI string8 str8_from_str32(mem_arena *arena, string8 str) {
+
+}
+
+DSAPI string16 str32_from_str8(mem_arena *arena, string8 str) {
+
+}
+
 DSAPI string8 str_format(mem_arena *arena, string8 fmt, ...) {
     va_list ap;
     u8 *at = fmt.data;
@@ -1318,9 +1396,9 @@ DSAPI string8 str_format(mem_arena *arena, string8 fmt, ...) {
     va_start(ap, fmt);
 
     while (at < end) {
-        char c = eat_char(&at);
+        char c = str_eat_char(&at);
         if (c == '%') {
-            char spec = eat_char(&at);
+            char spec = str_eat_char(&at);
             switch (spec) {
 
                 case 's': {
@@ -1338,7 +1416,7 @@ DSAPI string8 str_format(mem_arena *arena, string8 fmt, ...) {
                 } break;
 
                 case 'z': {
-                    char next = eat_char(&at);
+                    char next = str_eat_char(&at);
                     if (next == 'u') {
                         size_t zu = va_arg(ap, size_t);
                         char tmp[32];
@@ -1377,7 +1455,7 @@ DSAPI string_builder sb_create(mem_arena *arena) {
 
 DSAPI string8 sb_append(string_builder *sb, string8 str) {
     string8 out = {0};
-    u8 *string_to_append = ARENA_PUSH_ARRAY_ALIGN(sb->arena, u8, str.length, 1);
+    u8 *string_to_append = arena_push_array_align(sb->arena, u8, str.length, 1);
     memory_copy_str8(string_to_append, str);
     sb->length += str.length;
     if(!sb->base_pointer) {
@@ -1403,7 +1481,7 @@ DSAPI string8 sb_appendf(string_builder *sb, const char *fmt, ...) {
         return result;
     }
 
-    u8 *buf = ARENA_PUSH_ARRAY_ALIGN(sb->arena, u8, (size_t)needed, 1);
+    u8 *buf = arena_push_array_align(sb->arena, u8, (size_t)needed, 1);
 
     if (!sb->base_pointer) {
         sb->base_pointer = buf;
@@ -1528,13 +1606,13 @@ internal b32 hm_cmp_string8(const void *a, const void *b, u32 key_size) {
     (void)key_size;
     string8 *sa = (string8 *)a;
     string8 *sb = (string8 *)b;
-    return str_are_strings_equal(*sa, *sb);
+    return str_match(*sa, *sb);
 }
 
 // ---------------------------------------------------------------------------
 // hm_init_impl
 // ---------------------------------------------------------------------------
-internal void *hm_init_impl(u32 key_size, u32 value_size,cmp_func_t cmp_func, hash_func_t hash_func) {
+internal void *hm_init_impl(u32 key_size, u32 value_size, cmp_func_t cmp_func, hash_func_t hash_func) {
     u32 elem_size  = key_size + value_size;
     u64 capacity   = 256;
     u64 alloc_size = sizeof(hm_header)
@@ -1564,8 +1642,14 @@ internal void *hm_init_impl(u32 key_size, u32 value_size,cmp_func_t cmp_func, ha
 //   Sets *out_found = true if an exact key match was located.
 // ---------------------------------------------------------------------------
 internal u64 hm_find_slot_internal(hm_header *header, void *key, b32 *out_found) {
-    string8 key_str      = { (u8*)key, header->key_size };
-    u64 hash             = header->hash_func(key_str);
+    u64 hash;
+    if (header->cmp_func == hm_cmp_string8) {
+        string8 *real_key = (string8*)key;   // key already points at a string8 struct
+        hash = header->hash_func(*real_key); // hash its actual character content
+    } else {
+        string8 key_str = { (u8*)key, header->key_size };
+        hash = header->hash_func(key_str);
+    }
     u64 capacity         = header->capacity;
     u64 mask             = capacity - 1;
     u8  *slot_states     = hm_slot_states_internal(header);
@@ -1715,6 +1799,15 @@ internal void hm_delete_impl(void *hm_ptr, void *key) {
     header->count--;
 }
 
+// ---------------------------------------------------------------------------
+// hm_clear_impl -- clear the hashmap so we can reuse it
+// ---------------------------------------------------------------------------
+internal void hm_clear_impl(void *hm_ptr) {
+    hm_header *header = (hm_header*)hm_ptr - 1;
+    header->count = 0;
+    u8 *slot_states = hm_slot_states_internal(header);
+    memset(slot_states, HM_SLOT_EMPTY, header->capacity * sizeof(*slot_states));
+}
 
 /* dynamic arrays */
 internal inline void *aa_create_impl(size_t reserve) {
