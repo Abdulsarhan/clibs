@@ -1,4 +1,4 @@
-/* HEADER FILE GENERATOR -- version 0.3 -- public domain or MIT. No warranty.
+/* HEADER FILE GENERATOR -- version 0.4 -- public domain or MIT. No warranty.
    Use at your own risk.
 
    LIMITATIONS:
@@ -13,7 +13,7 @@
 
    For example:
 
-   // file.h
+   In file.h:
    #ifndef FILE_H
    #define FILE_H
 
@@ -22,25 +22,43 @@
    ...
    #endif FILE_H
 
-   // file.c
+   In file.c:
    #include "file.h"
 
-   By default, the file name that is generated is the name of the .c file you
-   pass in, where ".c" is replaced with ".h", and then we add "_generated" right
-   before ".h". (This default can be changed, keep reading).
+   API:
+
+   // file_count: number of files that you want headers generated for.
+   // file_names: paths of files that you want headers generated for.
+   // generated_file_postfix: string to be appended to the name of each generated file.
+   void generate_headers(int file_count, string8 *file_names, string8 generated_file_postfix);
+
+   The name of the generated file is the name of the original file, with the .c extension removed, and generated_file_postfix appended.
 
    For example:
+   let generated_file_postfix = "_gen.h"
+   file.c -> file_gen.h
+
+   If you pass in an empty string for generated_file_postfix, the postfix will default to "_generated.h"
    file.c -> file_generated.h
 
-   This is just a default though, if you want to provide a different default
-   name which will be added to the name as shown above, you can do so with the
-   --default-name argument like so:
-   hg foo.c bar.c --default_name=gen
-   -> foo_gen.h bar_gen.h
+   Usage example:
+
+    int main(void) {
+        string_ctx_init(&ctx);
+
+        string8 file_names[] = {s("hg.c")};
+        generate_headers(array_count(file_names), file_names, s(""));
+        return 0;
+    }
 */
 
 #include <stdio.h>
 #include <limits.h>
+
+#define DS_IMPLEMENTATION
+#include "ds.h"
+#undef DS_IMPLEMENTATION
+
 #ifdef OS_WINDOWS
 #include <windows.h>  // file I/O functions.
 #elif OS_LINUX
@@ -50,19 +68,30 @@
 #include <unistd.h>   // read, write, close, ssize_t
 #endif
 
-#define DS_IMPLEMENTATION
-#include "ds.h"
-#undef DS_IMPLEMENTATION
-
 #define MAX_CHUNKS 16364
 #define STRING_CHUNK_LEN 48
 
 #define STR_ARG(x) (int)(x).length, (x).data
+#define STR_FMT "%.*s"
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void generate_headers(string8 *file_paths, u64 file_path_count, string8 generated_file_postfix);
+#ifdef __cplusplus
+}
+#endif
 
 // the single-character tokens' enum value
 // is just the ascii value for that character
 // so, we don't have to enumerate them here.
+// but we enumerate them anyway just to silence warnings.
 typedef enum token_kind {
+    TOKEN_KIND_LPAREN = '(',
+    TOKEN_KIND_SEMICOLON = ';',
+    TOKEN_KIND_LBRACE = '{',
     TOKEN_KIND_IDENT = 256,
 } token_kind;
 
@@ -314,70 +343,77 @@ internal b32 tokenizer_is_at_end(tokenizer *t) {
 }
 
 // relies on the buffer being null terminated.
-internal void tokenize(tokenizer *t) {
-    while(1) {
-        eat_all_whitespaces(t);
+internal tokenizer tokenize(mem_arena *arena, string8 file) {
+    tokenizer t;
+    t.at = file.data;
+    t.end = file.data + file.length;
+    t.tokens = arena_push_array(arena, token, file.length + 2);
+    t.token_count = 0;
+    t.current_token = 0;
 
-        u8 ch = eat_char(t);
+    while(1) {
+        eat_all_whitespaces(&t);
+
+        u8 ch = eat_char(&t);
         switch(ch) {
-            case '\0': make_token(t, '\0', t->at - 1); return;
-            case '(': make_token(t, '(', t->at - 1); break;
-            case ')': make_token(t, ')', t->at - 1); break;
-            case '{': make_token(t, '{', t->at - 1); break;
-            case '}': make_token(t, '}', t->at - 1); break;
-            case ';': make_token(t, ';', t->at - 1); break;
-            case '*': make_token(t, '*', t->at - 1); break;
-            case ',': make_token(t, ',', t->at - 1); break;
+            case '\0': make_token(&t, '\0', t.at - 1); return t;
+            case '(': make_token(&t, '(', t.at - 1); break;
+            case ')': make_token(&t, ')', t.at - 1); break;
+            case '{': make_token(&t, '{', t.at - 1); break;
+            case '}': make_token(&t, '}', t.at - 1); break;
+            case ';': make_token(&t, ';', t.at - 1); break;
+            case '*': make_token(&t, '*', t.at - 1); break;
+            case ',': make_token(&t, ',', t.at - 1); break;
             case '#': {
                 // skip whole preprocessor directive, honoring line continuations
-                while(!tokenizer_is_at_end(t) && *t->at != '\n') {
-                    if(*t->at == '\\') {
-                        eat_char(t);
-                        if(*t->at == '\r') eat_char(t);
-                        if(*t->at == '\n') eat_char(t);
+                while(!tokenizer_is_at_end(&t) && *t.at != '\n') {
+                    if(*t.at == '\\') {
+                        eat_char(&t);
+                        if(*t.at == '\r') eat_char(&t);
+                        if(*t.at == '\n') eat_char(&t);
                     } else {
-                        eat_char(t);
+                        eat_char(&t);
                     }
                 }
             } break;
             case '"':
             case '\'': {
                 u8 quote = ch;
-                while(!tokenizer_is_at_end(t) && *t->at != quote) {
-                    if(*t->at == '\\' && t->at[1]) {
-                        eat_char(t);
+                while(!tokenizer_is_at_end(&t) && *t.at != quote) {
+                    if(*t.at == '\\' && t.at[1]) {
+                        eat_char(&t);
                     }
-                    eat_char(t);
+                    eat_char(&t);
                 }
-                if(!tokenizer_is_at_end(t)) {
-                    eat_char(t);
+                if(!tokenizer_is_at_end(&t)) {
+                    eat_char(&t);
                 }
             } break;
             case '/': {
-                if(peek_char(t) == '*') {
-                    eat_char(t);
-                    while(!tokenizer_is_at_end(t) && !(t->at[0] == '*' && t->at[1] == '/')) {
-                        eat_char(t);
+                if(peek_char(&t) == '*') {
+                    eat_char(&t);
+                    while(!tokenizer_is_at_end(&t) && !(t.at[0] == '*' && t.at[1] == '/')) {
+                        eat_char(&t);
                     }
-                    if(!tokenizer_is_at_end(t)) {
-                        eat_char(t);
-                        eat_char(t);
+                    if(!tokenizer_is_at_end(&t)) {
+                        eat_char(&t);
+                        eat_char(&t);
                     }
-                } else if(peek_char(t) == '/') {
-                    while(!tokenizer_is_at_end(t) && *t->at != '\n') {
-                        eat_char(t);
+                } else if(peek_char(&t) == '/') {
+                    while(!tokenizer_is_at_end(&t) && *t.at != '\n') {
+                        eat_char(&t);
                     }
                 }
             } break;
             default: {
                 if(starts_ident(ch)) {
-                    make_token(t, TOKEN_KIND_IDENT, t->at - 1);
-                    while(continues_ident(peek_char(t))) {
-                        eat_char(t);
+                    make_token(&t, TOKEN_KIND_IDENT, t.at - 1);
+                    while(continues_ident(peek_char(&t))) {
+                        eat_char(&t);
                     }
                 } else if(is_num(ch)) {
-                    while(continues_ident(peek_char(t)) || peek_char(t) == '.') {
-                        eat_char(t);
+                    while(continues_ident(peek_char(&t)) || peek_char(&t) == '.') {
+                        eat_char(&t);
                     }
                 }
             } break;
@@ -414,17 +450,17 @@ internal b32 is_a_c_file(string8 file_name) {
 internal void string_ctx_init(string_chunk_ctx *ctx) {
     memory_set(ctx, 0, sizeof(*ctx));
 
-    ctx->first_free = 1;
-    for (i32 i = 1; i < MAX_CHUNKS - 1; i++) {
+    ctx->first_free = 0;
+    for (i32 i = 0; i < MAX_CHUNKS - 1; i++) {
         ctx->next_free[i] = i + 1;
     }
-    ctx->next_free[MAX_CHUNKS - 1] = 0;
+    ctx->next_free[MAX_CHUNKS - 1] = -1;
 }
 
 // slot 0 is reserved as "null". returns NULL when the pool is exhausted.
 internal string_chunk *get_free_chunk(string_chunk_ctx *ctx) {
     i32 slot = ctx->first_free;
-    if(!slot) {
+    if(slot == -1) {
         return NULL;
     }
     ctx->first_free = ctx->next_free[slot];
@@ -588,7 +624,7 @@ internal string8 file_name_from_path(string8 file_path) {
     return file_path;
 }
 
-internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, tokenizer *t) {
+internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, string8 generated_file_postfix, tokenizer *t) {
     string8 file_name = file_name_from_path(file_path);
 
     string_chunk_list path_builder = {0};
@@ -615,7 +651,7 @@ internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, tok
 
     token decl_start = {0};   // first token of the current declaration
     b32   in_decl = false;    // is decl_start valid?
-    token previously_consumed_token = {0};         // last token we consumed
+    token previously_consumed_token = {0};
 
     // eat_balanced leaves us on the '\0' token when it fails,
     // so an unmatched bracket ends the loop naturally.
@@ -644,10 +680,10 @@ internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, tok
                 }
 
                 // everything except main() is emitted, including static/internal.
-                b32 skip = str_match(token_string(before), s("main"));
-                if(!skip) {
-                    string8 sig = {decl_start.at, (u64)(close_paren.at - decl_start.at + 1)};
-                    string_builder_append(&file_builder, sig);
+                b32 should_skip_generating_this_function = str_match(token_string(before), s("main"));
+                if(!should_skip_generating_this_function) {
+                    string8 function_signature = {decl_start.at, (u64)(close_paren.at - decl_start.at + 1)};
+                    string_builder_append(&file_builder, function_signature);
                     string_builder_append(&file_builder, s(";\n"));
                 }
 
@@ -687,8 +723,12 @@ internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, tok
     string_builder_reset(&path_builder);
 
     string_builder_append(&path_builder, file_path);
-    string_chunk *last = path_builder.last;
-    last->data[last->len - 1] = 'h';
+    string_builder_chop_from_right(&path_builder, 2); // chop off the ".h"
+    if(!generated_file_postfix.length) {
+        string_builder_append(&path_builder, s("_generated.h")); // append _generated.h
+    } else {
+        string_builder_append(&path_builder, generated_file_postfix);
+    }
     string8 out_path = str_from_chunks(arena, &path_builder);
 
     write_entire_file(arena, out_path, file);
@@ -697,59 +737,34 @@ internal void parse_tokens_and_generate(mem_arena *arena, string8 file_path, tok
     string_builder_reset(&file_builder);
 }
 
-internal int shift(int *argc, char ***argv) {
-    (*argv)++;
-    (*argc)--;
-    return *argc;
-}
-
-int main(int argc, char **argv) {
-    if(argc < 2) {
-        printf("Usage: hg %s", "./this_file.c");
-        return -1;
-    }
-    string_ctx_init(&ctx);
-
-    mem_arena *file_name_arena = arena_init(gibibytes(1));
-
-    u64 file_count = shift(&argc, &argv);
-
-    string8 *file_names = arena_push_array(file_name_arena, string8, argc);
-    for(int i = 0; i < file_count; i++) {
-        file_names[i].length = strlen(argv[i]);
-        file_names[i].data = (u8*)argv[i];
-        printf("%.*s\n", STR_ARG(file_names[i]));
-    }
-
+void generate_headers(string8 *file_paths, u64 file_path_count, string8 generated_file_postfix) {
     mem_arena *file_arena = arena_init(gibibytes(1));
 
-    for(int i = 0; i < file_count; i++) {
-        string8 file_name = file_names[i];
-        if(!is_a_c_file(file_name)) {
-          printf("skipping (not a .c file): %.*s\n", STR_ARG(file_name));
+    for(u64 i = 0; i < file_path_count; i++) {
+        string8 file_path = file_paths[i];
+        if(!is_a_c_file(file_path)) {
+          printf("skipping (not a .c file): "STR_FMT"\n", STR_ARG(file_path));
           continue;
         }
-        string8 file = read_entire_file(file_arena, file_name);
-        if(!file.data) {
-            printf("failed to read: %.*s\n", STR_ARG(file_name));
+        string8 file = read_entire_file(file_arena, file_path);
+        if(!file.length) {
+            printf("failed to read: "STR_FMT"\n", STR_ARG(file_path));
             arena_clear(file_arena);
             continue;
         }
 
-        tokenizer t = {0};
-        t.at = file.data;
-        t.end = file.data + file.length;
-        t.tokens = arena_push_array(file_arena, token, file.length + 2);
-        t.token_count = 0;
-        t.current_token = 0;
+        tokenizer t = tokenize(file_arena, file);
 
-        tokenize(&t);
-
-        parse_tokens_and_generate(file_arena, file_name, &t);
+        parse_tokens_and_generate(file_arena, file_path, generated_file_postfix, &t);
         arena_clear(file_arena);
     }
-
-    arena_destroy(file_name_arena);
     arena_destroy(file_arena);
+}
+
+int main(void) {
+    string_ctx_init(&ctx);
+
+    string8 file_paths[] = {s("hg.c")};
+    generate_headers(file_paths, array_count(file_paths), s(""));
     return 0;
 }

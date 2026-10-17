@@ -644,11 +644,6 @@ DSAPI f64 str_to_f64(string8 str);
 DSAPI const char *str_to_cstr(mem_arena *arena, string8 str);
 
 /* convert between different string types */
-DSAPI string8 str8_from_str16();
-DSAPI string16 str16_from_str8();
-
-DSAPI string8 str8_from_str32();
-DSAPI string16 str32_from_str8();
 
 /* string builder */
 DSAPI string_builder sb_create(mem_arena *arena);
@@ -1333,10 +1328,6 @@ DSAPI const char *str_to_cstr(mem_arena *arena, string8 str) {
     return c_string;
 }
 
-DSAPI string8 str8_from_str16(mem_arena *arena, string16 str) {
-
-}
-
 b32 is_ascii_byte(u8 ch) {
     return (b32)(ch >> 7);
 }
@@ -1347,44 +1338,6 @@ b32 is_leading_byte(u8 ch) {
 
 b32 is_continuation_byte(u8 ch) {
     return (b32)((ch >> 6) == 0b10);
-}
-
-DSAPI string16 str16_from_str8(mem_arena *arena, string8 str) {
-    string16 out;
-    out.data = arena_push_array(arena, u8 1024);
-    out.length = 0;
-
-    u8 *at = (u8*)out.data;
-
-    if(is_continuation_byte(str.data[i])) {
-        // first byte is a continuation byte. Input is malformed.
-        return out;
-    }
-
-    for(int i = 0; i < str.len; i++) {
-        u8 byte = str.data[i];
-        if(is_ascii_byte(byte)) {
-            *at = str.data[i];
-            at++;
-        } else {
-            if(is_leading_byte(byte)) {
-
-                decode_codepoint
-            } else if(is_continuation_byte(byte)) {
-
-            } else {
-                printf("unhandled byte kind in utf8 to utf16 conversion routine.");
-            }
-        }
-    }
-}
-
-DSAPI string8 str8_from_str32(mem_arena *arena, string8 str) {
-
-}
-
-DSAPI string16 str32_from_str8(mem_arena *arena, string8 str) {
-
 }
 
 DSAPI string8 str_format(mem_arena *arena, string8 fmt, ...) {
